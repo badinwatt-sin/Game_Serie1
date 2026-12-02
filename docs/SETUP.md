@@ -6,7 +6,7 @@
 
 1. สร้างโปรเจกต์ที่ [supabase.com](https://supabase.com) (แพ็กเกจฟรีเพียงพอสำหรับงานอบรมทั่วไป)
 2. เปิด **SQL Editor** → วางเนื้อหาไฟล์ `supabase/schema.sql` → Run
-3. รัน `supabase/admin.sql` แล้วตั้งรหัสผ่านผู้สอนด้วยคำสั่งท้ายไฟล์นั้น จากนั้นรัน `supabase/rooms.sql`
+3. รัน `supabase/admin.sql` แล้วตั้งรหัสผ่านผู้สอนด้วยคำสั่งท้ายไฟล์นั้น จากนั้นรัน `supabase/rooms.sql` และ `supabase/walls.sql`
 4. ไปที่ **Project Settings → API** คัดลอก *Project URL* และ *publishable (anon) key*
 5. ใส่ใน `config.js`:
    ```js

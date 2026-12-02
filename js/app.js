@@ -8,6 +8,7 @@ import * as sync from './sync.js';
 import { I } from './icons.js';
 import { mountPlayerPolls, mountHostPolls, POLL_POINTS } from './polls.js';
 import { mountLive } from './live.js';
+import { mountPlayerWall, mountHostWall, wallPage, NOTE_POINTS } from './wall.js';
 import { ava, teamChip, boardHTML, game, roundKey } from './ui.js';
 
 const app = $('#app');
@@ -33,7 +34,7 @@ function draw() {
   if (name === 'host') return host();
   if (name === 'live') return liveScreen();
   if (!state.player || (sync.enabled && !state.room)) return join();
-  ({ '': stage, join, me, play }[name] || stage)(arg);
+  ({ '': stage, join, me, play, wall: wallScreen }[name] || stage)(arg);
 }
 const go = hash => { if (location.hash === hash) render(); else location.hash = hash; };
 addEventListener('hashchange', render);
@@ -173,11 +174,11 @@ function stage() {
       <a class="me" href="#/me" aria-label="ตัวตนและคะแนนของฉัน">${ava(p)}<span><b>${esc(p.name)}</b><small>${esc(p.style || '')} ${rm ? teamChip(p.team) : ''}</small></span></a>
       <a class="score-pill" href="#/me"><small>คะแนน</small><b id="tot">0</b></a>
     </header>
-    <div id="f-msg"></div><div id="f-round"></div><div id="f-polls"></div><div id="f-games"></div><div id="f-board"></div><div id="f-wait"></div>
+    <div id="f-msg"></div><div id="f-round"></div><div id="f-wall"></div><div id="f-polls"></div><div id="f-games"></div><div id="f-board"></div><div id="f-wait"></div>
   </section>`;
   countUp($('#tot'), myTotal(), 600);
   const cache = {}, set = (id, html) => { if (cache[id] !== html) { cache[id] = html; $('#' + id).innerHTML = html; } };
-  let pollCount = 0, roster = null, stop = false, timer = null;
+  let pollCount = 0, roster = null, stop = false, timer = null, wallUI = null;
   const sc = myScores();
 
   const paint = () => {
@@ -206,7 +207,8 @@ function stage() {
       ${rm.teams ? boardHTML(roster, rm.teams, 'team', st.bonus, { team: p.team }) : ''}
       ${boardHTML(roster, rm.teams, 'solo', null, { top: rm.teams ? 5 : 10 })}
       ${(() => { const k = roster.findIndex(x => x.pid === state.pid); return k >= (rm.teams ? 5 : 10) ? `<p class="hint">คุณอยู่อันดับ ${k + 1} จาก ${roster.length} คน</p>` : ''; })()}` : '');
-    const idle = live && !!room && !R && !pollCount && !st.board;
+    wallUI?.set(st.wall || null);
+    const idle = live && !!room && !R && !pollCount && !st.board && !st.wall;
     set('f-wait', !room ? `<p class="hint">กำลังเชื่อมต่อห้อง…</p>` : idle ? `<div class="waiting">
       <div class="dots" aria-hidden="true"><i></i><i></i><i></i></div>
       <h2>รอผู้สอนเริ่มกิจกรรม</h2><p>วางมือถือไว้ใกล้ ๆ จอนี้จะเปลี่ยนเอง</p>
@@ -228,7 +230,7 @@ function stage() {
         if (!mine.done) { mine.done = true; save(); sync.pushScores(); }            // รีเฟรชกลางเกม: ปิดรอบของตัวเอง
       }
       // ดึงรายชื่อเฉพาะตอนที่ต้องใช้ เพื่อลดภาระเครือข่าย
-      if (room && (room.state?.board || R?.phase === 'done' || (!R && !pollCount))) {
+      if (room && (room.state?.board || R?.phase === 'done' || (!R && !pollCount && !room.state?.wall))) {
         const b = await sync.fetchRoom(rm.code, R ? roundKey(R) : null);
         if (stop) return;
         if (!b.error) roster = b.players;
@@ -241,9 +243,10 @@ function stage() {
   paint();
   if (!live) return;
   const stopPolls = mountPlayerPolls($('#f-polls'), n => { pollCount = n; paint(); });
+  wallUI = mountPlayerWall($('#f-wall'), () => paint());
   sync.syncClock();
   tick();
-  leave = () => { stop = true; clearTimeout(timer); stopPolls(); };
+  leave = () => { stop = true; clearTimeout(timer); stopPolls(); wallUI.stop(); };
 }
 
 // ---------- ตัวตนและคะแนนของฉัน ----------
@@ -258,14 +261,23 @@ function me() {
     <div class="pcard">${ava(p, 'big')}<span><b>${esc(p.name)}</b><small>${esc(p.style || '')}</small>${rm ? teamChip(p.team) : ''}</span></div>
     <div class="total"><div><small>คะแนนสะสม${rm ? ` · ห้อง ${esc(rm.name)}` : ''}</small><b>${fmt(myTotal())}</b></div></div>
     <ul class="ranks">${rows.map(({ n, g, v }) => `<li class="rank" style="--c:${g.grad[0]};--a:#fff"><span class="pos ico">${g.icon}</span><span class="who"><span class="grow">${n ? `รอบที่ ${n} · ` : ''}${g.name}<small class="stars">${starStr(starsOf(g, v.best))}</small></span></span><b>${fmt(v.best)}</b></li>`).join('')}
-    ${sc.poll?.best ? `<li class="rank" style="--c:#17124a;--a:#fff"><span class="pos ico">${I.poll}</span><span class="who"><span class="grow">ร่วมตอบคำถาม<small>${sc.poll.plays} ข้อ × ${POLL_POINTS} แต้ม</small></span></span><b>${fmt(sc.poll.best)}</b></li>` : ''}</ul>
+    ${sc.poll?.best ? `<li class="rank" style="--c:#17124a;--a:#fff"><span class="pos ico">${I.poll}</span><span class="who"><span class="grow">ร่วมตอบคำถาม<small>${sc.poll.plays} ข้อ × ${POLL_POINTS} แต้ม</small></span></span><b>${fmt(sc.poll.best)}</b></li>` : ''}
+    ${sc.wall?.best ? `<li class="rank" style="--c:#f0a800;--a:#fff"><span class="pos ico">${I.memory}</span><span class="who"><span class="grow">แปะโพสต์อิท<small>${sc.wall.plays} บอร์ด × ${NOTE_POINTS} แต้ม</small></span></span><b>${fmt(sc.wall.best)}</b></li>` : ''}</ul>
     ${myTotal() ? '' : '<p class="hint">ยังไม่มีคะแนน รอผู้สอนปล่อยเกมรอบแรก</p>'}
+    ${(room?.state?.walls || []).length ? `<h2 class="h">บอร์ดโพสต์อิท · เปิดอ่านและบันทึกได้</h2>${room.state.walls.map(w => `<a class="room-row" href="#/wall/${w.id}"><span><b>${esc(w.q)}</b></span><i>เปิดอ่าน</i></a>`).join('')}` : ''}
     <a class="btn ghost" href="#/join">แก้ไขตัวตน</a>
     <button class="btn ghost" id="snd">${state.sound ? I.host : I.mute} เสียง: ${state.sound ? 'เปิด' : 'ปิด'}</button>
     ${rm ? '<button class="btn danger" id="lv">ออกจากห้อง</button>' : ''}
   </section>`;
   $('#snd').onclick = () => { state.sound = !state.sound; save(); sfx.tap(); me(); };
   if (rm) $('#lv').onclick = () => { if (confirm('ออกจากห้องนี้?')) { state.room = null; room = null; save(); go('#/'); } };
+}
+
+// ---------- บอร์ดโพสต์อิทที่ผ่านมา: เปิดอ่านซ้ำและบันทึกเก็บ ----------
+function wallScreen(id) {
+  app.innerHTML = `<section class="screen"><a class="back" href="#/me">← กลับ</a><div id="wb"><p class="hint">กำลังโหลด…</p></div></section>`;
+  if (!state.room) return go('#/');
+  wallPage($('#wb'), id, state.room);
 }
 
 // ---------- ตัวครอบเกม (HUD / นับถอยหลัง / สรุปผล) ----------
@@ -393,6 +405,7 @@ function play(id) {
 
 // ================= ผู้สอน =================
 let hostView = 'ctl';
+const MAX_ROOMS = 5;   // ตรงกับ supabase/walls.sql
 
 function hostLogin() {
   app.innerHTML = `<section class="screen center">
@@ -438,7 +451,7 @@ function host() {
 // ---------- เลือกห้อง / สร้างห้อง ----------
 function hostRooms() {
   app.innerHTML = `<section class="screen host-rooms">
-    <h1 class="h1">ห้องกิจกรรม</h1>
+    <h1 class="h1">ห้องกิจกรรม <small id="rn"></small></h1>
     <div id="rl" class="stack"><p class="hint">กำลังโหลด…</p></div>
     <form class="card stack" id="hf">
       <h2>สร้างห้องใหม่</h2>
@@ -459,11 +472,16 @@ function hostRooms() {
     <button class="btn danger" id="lo">ออกจากระบบผู้สอน</button>
   </section>`;
   $('#lo').onclick = logout;
-  sync.listRooms().then(r => {
+  // แต่ละห้องแยกผู้เล่น คะแนน รอบ โพล และบอร์ดของตัวเอง — เปิดพร้อมกันได้สูงสุด MAX_ROOMS ห้อง
+  Promise.all([sync.listRooms(), sync.roomCounts()]).then(([r, counts]) => {
     const box = $('#rl'); if (!box) return;
-    box.innerHTML = !r.ok ? '<p class="hint">โหลดรายการห้องไม่ได้</p>' : !r.data.length ? '<p class="hint">ยังไม่มีห้อง สร้างห้องแรกด้านล่าง</p>'
-      : r.data.map(x => `<button class="room-row" data-code="${x.code}"><span><b>${esc(x.name)}</b><small>${x.teams ? `${x.teams} ทีม` : 'เดี่ยว'} · สร้างเมื่อ ${new Date(x.created_at).toLocaleDateString('th-TH', { day: 'numeric', month: 'short' })}</small></span><i>${x.code}</i></button>`).join('');
+    if (!r.ok) { box.innerHTML = '<p class="hint">โหลดรายการห้องไม่ได้</p>'; return; }
+    const full = r.data.length >= MAX_ROOMS;
+    $('#rn').textContent = `เปิดอยู่ ${r.data.length}/${MAX_ROOMS}`;
+    box.innerHTML = !r.data.length ? '<p class="hint">ยังไม่มีห้อง สร้างห้องแรกด้านล่าง</p>'
+      : r.data.map(x => `<button class="room-row" data-code="${x.code}"><span><b>${esc(x.name)}</b><small>${counts[x.code] || 0} คน · ${x.teams ? `${x.teams} ทีม` : 'เดี่ยว'} · สร้างเมื่อ ${new Date(x.created_at).toLocaleDateString('th-TH', { day: 'numeric', month: 'short' })}</small></span><i>${x.code}</i></button>`).join('');
     $$('.room-row', box).forEach(b => b.onclick = () => { state.hostCode = b.dataset.code; save(); host(); });
+    if (full) { $('#hf').hidden = true; box.insertAdjacentHTML('beforeend', `<p class="hint">เปิดครบ ${MAX_ROOMS} ห้องแล้ว ถ้าจะสร้างห้องใหม่ ให้เข้าไปปิดห้องที่ไม่ใช้ก่อน</p>`); }
   });
   let mode = 'team', teams = 6, touched = false;
   const upd = () => {
@@ -480,7 +498,7 @@ function hostRooms() {
     e.preventDefault();
     const t = mode === 'team' ? teams : 0, code = makeRoomCode(t);
     const r = await sync.saveRoom({ code, name: $('#en').value.trim(), teams: t, state: { msg: '', board: false, round: null, seq: 0, bonus: Array(t).fill(0) } });
-    if (!r.ok) return $('#he').textContent = r.status === 403 || r.status === 401 ? 'รหัสผ่านผู้สอนไม่ถูกต้องแล้ว กรุณาออกจากระบบและเข้าใหม่' : 'สร้างห้องไม่สำเร็จ ลองใหม่อีกครั้ง';
+    if (!r.ok) return $('#he').textContent = r.error === 'room_limit' ? `เปิดห้องพร้อมกันได้สูงสุด ${MAX_ROOMS} ห้อง ปิดห้องที่ไม่ใช้ก่อน` : r.status === 403 || r.status === 401 ? 'รหัสผ่านผู้สอนไม่ถูกต้องแล้ว กรุณาออกจากระบบและเข้าใหม่' : 'สร้างห้องไม่สำเร็จ ลองใหม่อีกครั้ง';
     state.hostCode = code; hostView = 'ctl'; save(); host();
   };
   upd();
@@ -495,7 +513,7 @@ async function hostRoom() {
   if (!got.ok) { app.innerHTML = `<section class="screen center"><div class="card stack"><p>เชื่อมต่อไม่ได้</p><button class="btn primary" id="rt">ลองใหม่</button></div></section>`; $('#rt').onclick = host; return; }
   if (!got.data) { state.hostCode = null; save(); return host(); }
   const H = got.data;
-  const defaults = { msg: '', board: false, round: null, seq: 0, bonus: Array(H.teams).fill(0) };
+  const defaults = { msg: '', board: false, round: null, seq: 0, wall: null, walls: [], wseq: 0, bonus: Array(H.teams).fill(0) };
   H.state = { ...defaults, ...H.state };
   let players = [], scoreTab = H.teams ? 'team' : 'solo', stop = false, stopPolls = null;
   const commit = async () => { const r = await sync.saveRoom(H); if (!r.ok) toast('บันทึกไม่สำเร็จ ตรวจสอบการเชื่อมต่อ'); return r.ok; };
@@ -503,7 +521,7 @@ async function hostRoom() {
   const url = `${location.origin}${location.pathname}?room=${code}`;
   let qr = '';
   try { const q = window.qrcode(0, 'M'); q.addData(url); q.make(); qr = q.createSvgTag({ cellSize: 4, margin: 2, scalable: true }); } catch { /* ไม่มี QR ก็ยังใช้รหัสได้ */ }
-  const tabs = [['ctl', 'ควบคุม'], ['score', 'คะแนน'], ['poll', 'โพล'], ['people', 'ผู้เล่น']];
+  const tabs = [['ctl', 'ควบคุม'], ['score', 'คะแนน'], ['poll', 'โพล'], ['wall', 'โพสต์อิท'], ['people', 'ผู้เล่น']];
   app.innerHTML = `<section class="screen host">
     <div class="host-join card center-t">
       <small>${esc(H.name)}</small>
@@ -587,6 +605,7 @@ async function hostRoom() {
       paintBoard();
     },
     poll() { hv.innerHTML = '<div id="hp"></div>'; stopPolls = mountHostPolls($('#hp'), code); },
+    wall() { hv.innerHTML = '<div id="hw" class="stack"></div>'; stopPolls = mountHostWall($('#hw'), H, () => players); },
     people() {
       const by = {}; for (const p of players) if (p.style) by[p.style] = (by[p.style] || 0) + 1;
       hv.innerHTML = `<div class="card stack"><h2>สไตล์ของคนในห้อง</h2>

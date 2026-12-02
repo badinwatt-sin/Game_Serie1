@@ -5,11 +5,12 @@ import * as sync from './sync.js';
 import { GAMES } from './games.js';
 import { resultHTML } from './polls.js';
 import { ava, game, roundKey, boardHTML } from './ui.js';
+import { wallClock, wallOps, patchNotes } from './wall.js';
 
 const LANES = 8;
 
 export function mountLive(app, code, onGone) {
-  let H = null, players = [], polls = [], votes = [], scene = '', ctlKey = '', stop = false, firstLoad = true, cheered = '', lastCount = null;
+  let H = null, players = [], polls = [], votes = [], notes = [], scene = '', ctlKey = '', stop = false, firstLoad = true, cheered = '', lastCount = null;
   const url = `${location.origin}${location.pathname}?room=${code}`;
   let qr = '';
   try { const q = window.qrcode(0, 'M'); q.addData(url); q.make(); qr = q.createSvgTag({ cellSize: 4, margin: 2, scalable: true }); } catch { /* ใช้รหัสห้องแทนได้ */ }
@@ -111,6 +112,21 @@ export function mountLive(app, code, onGone) {
         if (cheered !== scene && top.length) { cheered = scene; sfx.win(); confetti(220); }
       }
     },
+    wall: {
+      build() {
+        main.innerHTML = `<div class="lv-wall2"><header><div><small class="kicker">บอร์ดโพสต์อิท</small><h1>${esc(H.state.wall.q)}</h1></div>
+          <div class="lv-wk"><b id="lwk"></b><small id="lwn"></small></div></header><div class="notes" id="lnl"></div></div>`;
+      },
+      update() {
+        const c = wallClock(H.state.wall), k = $('#lwk');
+        k.textContent = c.kind === 'paused' ? 'หยุดเวลา' : c.kind === 'open' ? c.label.replace('เหลือ ', '') : c.label; k.dataset.kind = c.kind;
+        const posted = new Set(notes.map(n => n.pid)).size;
+        $('#lwn').textContent = `${notes.length} ใบ · แปะแล้ว ${posted} จาก ${players.length} คน`;
+        const box = $('#lnl');
+        if (patchNotes(box, notes) && !firstLoad) sfx.tap();
+        box.dataset.size = notes.length > 30 ? 's' : notes.length > 12 ? 'm' : 'l';
+      }
+    },
     poll: {
       build() { main.innerHTML = `<div class="lv-poll card"><small class="kicker">คำถามจากผู้สอน</small><h1 id="pq"></h1><div id="pr"></div></div>`; },
       update() {
@@ -131,8 +147,16 @@ export function mountLive(app, code, onGone) {
 
   // ---------- แถบสั่งงาน ----------
   const drawCtl = () => {
-    const r = R(), ph = r?.phase || 'none', key = ph + (r?.n || '');
+    const r = R(), ph = r?.phase || 'none', w = !r && H.state.wall, wk = w ? wallClock(w).kind : '', key = ph + (r?.n || '') + (w ? `w${w.id}${wk}` : '');
     if (key === ctlKey) return; ctlKey = key;
+    if (w) {   // บอร์ดโพสต์อิท: หยุดเวลา / เพิ่มเวลา
+      const live = wk === 'open' || wk === 'paused';
+      ctl.innerHTML = `${live ? `<button class="btn primary" data-o="wp">${wk === 'paused' ? 'เดินเวลาต่อ' : 'หยุดเวลา'}</button>` : ''}
+        <button class="btn ${live ? 'ghost' : 'primary'}" data-o="w7">+7 นาที</button><button class="btn ${live ? 'ghost' : 'primary'}" data-o="w10">+10 นาที</button>
+        ${wk === 'closed' ? '' : '<button class="btn ghost" data-o="wc">ปิดรับ</button>'}<button class="btn ghost" data-o="wx">เก็บบอร์ด</button>
+        <span class="grow"></span><button class="btn ghost" data-o="fs">เต็มจอ</button><a class="btn ghost" href="#/host">ห้องควบคุม</a>`;
+      return;
+    }
     const picker = `<select id="gs" class="inp" aria-label="เลือกเกม">${GAMES.map(g => `<option value="${g.id}">${g.name}</option>`).join('')}</select><button class="btn ${ph === 'none' ? 'primary' : 'ghost'}" data-o="prep">เตรียมเกมนี้</button>`;
     ctl.innerHTML = `${ph === 'ready' ? `<button class="btn primary go" data-o="rel">ปล่อยเกม!</button><button class="btn ghost" data-o="clr">ยกเลิก</button>`
       : ph === 'live' ? `<button class="btn primary" data-o="fin">จบรอบและประกาศผล</button>`
@@ -143,6 +167,12 @@ export function mountLive(app, code, onGone) {
   ctl.onclick = async e => {
     const o = e.target.closest('[data-o]')?.dataset.o; if (!o || !H) return;
     if (o === 'fs') return document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.().catch(() => {});
+    if (o[0] === 'w') {
+      const x = wallOps(H), paused = H.state.wall?.phase === 'paused';
+      const rw = await ({ wp: () => (paused ? x.resume() : x.pause()), w7: () => x.add(7), w10: () => x.add(10), wc: x.close, wx: x.clear }[o])();
+      if (!rw.ok) toast('สั่งงานไม่สำเร็จ ตรวจสอบการเชื่อมต่อ');
+      return render();
+    }
     const ops = sync.roundOps(H);
     const r = await (o === 'prep' ? ops.prepare($('#gs').value) : o === 'rel' ? ops.release() : o === 'fin' ? ops.finish() : ops.clear());
     if (!r.ok) toast('สั่งงานไม่สำเร็จ ตรวจสอบการเชื่อมต่อ');
@@ -155,9 +185,9 @@ export function mountLive(app, code, onGone) {
   function render() {
     if (!H) return;
     const r = R(), g = r && game(r.game);
-    const kind = !g ? (polls.some(p => p.open) ? 'poll' : H.state.board ? 'board' : 'lobby')
+    const kind = !g ? (H.state.wall ? 'wall' : polls.some(p => p.open) ? 'poll' : H.state.board ? 'board' : 'lobby')
       : r.phase === 'ready' ? 'ready' : r.phase === 'done' ? 'done' : sync.now() < r.startAt ? 'count' : 'race';
-    const id = kind + (g ? r.n : '');
+    const id = kind + (g ? r.n : kind === 'wall' ? H.state.wall.id : '');
     document.body.style.setProperty('--bg', g && kind !== 'done' ? g.grad[0] : '');
     if (id !== scene) { scene = id; main.dataset.scene = kind; scenes[kind].build(); }
     scenes[kind].update();
@@ -172,13 +202,15 @@ export function mountLive(app, code, onGone) {
     if (got.ok) H = got.data;
     if (!H) return;
     const r = R();
-    const [b, pl, vt] = await Promise.all([sync.fetchRoom(code, r ? roundKey(r) : null), r ? null : sync.listPolls(code), r ? null : sync.listVotes(code)]);
+    const w = !r && H.state.wall;
+    const [b, pl, vt, nt] = await Promise.all([sync.fetchRoom(code, r ? roundKey(r) : null), r ? null : sync.listPolls(code), r ? null : sync.listVotes(code), w ? sync.listNotes(code, w.id) : null]);
     if (stop) return;
     if (!b.error) players = b.players;
     if (pl?.ok) polls = pl.data; if (vt?.ok) votes = vt.data;
+    if (nt?.ok && H.state.wall?.id === w.id) notes = nt.data; else if (!H.state.wall) notes = [];
     render(); firstLoad = false;
   }
   sync.syncClock().then(tick);
-  const slow = setInterval(tick, 1500), fast = setInterval(() => { if (/^(count|race)/.test(scene)) render(); }, 200);
+  const slow = setInterval(tick, 1500), fast = setInterval(() => { if (/^(count|race|wall)/.test(scene)) render(); }, 200);
   return () => { stop = true; clearInterval(slow); clearInterval(fast); removeEventListener('keydown', onKey); };
 }

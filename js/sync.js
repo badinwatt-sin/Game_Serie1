@@ -19,8 +19,9 @@ const rpc = async (fn, body) => {
   if (!enabled) return { ok: false, status: 0, data: null };
   try {
     const res = await fetch(`${base}/rest/v1/rpc/${fn}`, { method: 'POST', headers, body: JSON.stringify(body) });
-    return { ok: res.ok, status: res.status, data: res.ok ? await res.json().catch(() => null) : null };
-  } catch { return { ok: false, status: 0, data: null }; }
+    const out = await res.json().catch(() => null);
+    return { ok: res.ok, status: res.status, data: res.ok ? out : null, error: res.ok ? null : out?.message || '' };
+  } catch { return { ok: false, status: 0, data: null, error: '' }; }
 };
 const upsert = { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' } };
 
@@ -43,6 +44,22 @@ export async function getRoom(code) {
 }
 export const listRooms = () => rest('gs_rooms?archived=is.false&select=code,name,teams,created_at&order=created_at.desc&limit=50');
 export const listPlayers = code => rest(`gs_players?room=eq.${q(code)}&active=is.true&select=pid,name,avatar,color,style,team&order=joined_at.asc&limit=2000`);
+// จำนวนผู้เล่นของแต่ละห้อง → { CODE: n }
+export async function roomCounts() {
+  const r = await rest('gs_players?active=is.true&select=room&limit=5000'), out = {};
+  if (r.ok) for (const x of r.data) out[x.room] = (out[x.room] || 0) + 1;
+  return out;
+}
+
+// ---------- บอร์ดโพสต์อิท ----------
+export const listNotes = (code, wall) => rest(`gs_notes?room=eq.${q(code)}&wall=eq.${q(wall)}&hidden=is.false&select=id,pid,name,avatar,color,body,created_at&order=created_at.asc&limit=2000`);
+// คืน 'ok' | 'closed' | 'limit' | 'noroom' | 'error' — เซิร์ฟเวอร์เป็นผู้ตรวจเวลา
+export async function addNote(code, note) {
+  const r = await rpc('gs_note_add', { room_code: code, note: { ...note, pid: state.pid } });
+  return r.ok ? r.data : 'error';
+}
+export const hideNote = (id, hidden) => rpc('gs_note_hide', { p: state.adminPass, note_id: id, is_hidden: hidden });
+
 // คืน 'ok' | 'taken' | 'noroom' | 'error'
 export async function join(code, player) {
   const r = await rpc('gs_join', { room_code: code, player: { ...player, pid: state.pid } });
