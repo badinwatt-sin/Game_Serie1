@@ -56,7 +56,7 @@ export const parseRoomCode = raw => {
 
 // ---------- state (localStorage) ----------
 const KEY = 'gs1';
-const blank = () => ({ pid: (crypto.randomUUID?.() || String(Math.random()).slice(2)), player: null, room: null, scores: {}, hostCode: null, adminPass: null, sound: true });
+const blank = () => ({ pid: (crypto.randomUUID?.() || String(Math.random()).slice(2)), player: null, room: null, scores: {}, token: null, account: null, sound: true });
 export let state = blank();
 try { state = { ...blank(), ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch { /* ใช้ค่าเริ่มต้น */ }
 export const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch { /* โหมดส่วนตัว: ไม่บันทึก */ } };

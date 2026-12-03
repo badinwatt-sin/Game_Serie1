@@ -154,14 +154,14 @@ export function mountLive(app, code, onGone) {
       ctl.innerHTML = `${live ? `<button class="btn primary" data-o="wp">${wk === 'paused' ? 'เดินเวลาต่อ' : 'หยุดเวลา'}</button>` : ''}
         <button class="btn ${live ? 'ghost' : 'primary'}" data-o="w7">+7 นาที</button><button class="btn ${live ? 'ghost' : 'primary'}" data-o="w10">+10 นาที</button>
         ${wk === 'closed' ? '' : '<button class="btn ghost" data-o="wc">ปิดรับ</button>'}<button class="btn ghost" data-o="wx">เก็บบอร์ด</button>
-        <span class="grow"></span><button class="btn ghost" data-o="fs">เต็มจอ</button><a class="btn ghost" href="#/host">ห้องควบคุม</a>`;
+        <span class="grow"></span><button class="btn ghost" data-o="fs">เต็มจอ</button><a class="btn ghost" href="#/host/${code}" target="gs-ctl-${code}">ห้องควบคุม</a>`;
       return;
     }
     const picker = `<select id="gs" class="inp" aria-label="เลือกเกม">${GAMES.map(g => `<option value="${g.id}">${g.name}</option>`).join('')}</select><button class="btn ${ph === 'none' ? 'primary' : 'ghost'}" data-o="prep">เตรียมเกมนี้</button>`;
     ctl.innerHTML = `${ph === 'ready' ? `<button class="btn primary go" data-o="rel">ปล่อยเกม!</button><button class="btn ghost" data-o="clr">ยกเลิก</button>`
       : ph === 'live' ? `<button class="btn primary" data-o="fin">จบรอบและประกาศผล</button>`
       : ph === 'done' ? `<button class="btn primary" data-o="clr">กลับหน้ารอ</button>${picker}` : picker}
-      <span class="grow"></span><button class="btn ghost" data-o="fs">เต็มจอ</button><a class="btn ghost" href="#/host">ห้องควบคุม</a>`;
+      <span class="grow"></span><button class="btn ghost" data-o="fs">เต็มจอ</button><a class="btn ghost" href="#/host/${code}" target="gs-ctl-${code}">ห้องควบคุม</a>`;
     if (r && $('#gs')) { const i = GAMES.findIndex(g => g.id === r.game); $('#gs').value = GAMES[(i + 1) % GAMES.length].id; } // เสนอเกมถัดไป
   };
   ctl.onclick = async e => {

@@ -8,7 +8,7 @@ import * as sync from './sync.js';
 import { I } from './icons.js';
 import { mountPlayerPolls, mountHostPolls, POLL_POINTS } from './polls.js';
 import { mountLive } from './live.js';
-import { mountPlayerWall, mountHostWall, wallPage, NOTE_POINTS } from './wall.js';
+import { mountPlayerWall, mountHostWall, wallPage, wallClock, NOTE_POINTS } from './wall.js';
 import { ava, teamChip, boardHTML, game, roundKey } from './ui.js';
 
 const app = $('#app');
@@ -31,8 +31,9 @@ function draw() {
   const [name = '', arg] = location.hash.replace(/^#\/?/, '').split('/');
   document.body.classList.toggle('wide', name === 'host' || name === 'live');
   window.scrollTo(0, 0);
-  if (name === 'host') return host();
-  if (name === 'live') return liveScreen();
+  if (name !== 'host' && name !== 'live') document.title = 'Game Serie 1';
+  if (name === 'host') return host(arg);
+  if (name === 'live') return liveScreen(arg);
   if (!state.player || (sync.enabled && !state.room)) return join();
   ({ '': stage, join, me, play, wall: wallScreen }[name] || stage)(arg);
 }
@@ -404,59 +405,156 @@ function play(id) {
 }
 
 // ================= ผู้สอน =================
+// บัญชีผู้สอน (อีเมล) → แผงห้องของฉัน (ไม่เกิน 5 ห้อง) → ห้องควบคุม #/host/CODE และจอ Live #/live/CODE
+// แต่ละห้องมีลิงก์ของตัวเอง จึงเปิดหลายห้องพร้อมกันในหลายแท็บหรือหลายเครื่องได้
 let hostView = 'ctl';
-const MAX_ROOMS = 5;   // ตรงกับ supabase/walls.sql
+const MAX_ROOMS = 5;   // ตรงกับ supabase/accounts.sql
+const ctlTab = code => `gs-ctl-${code}`, liveTab = code => `gs-live-${code}`;   // ชื่อแท็บต่อห้อง: กดซ้ำจะกลับไปแท็บเดิม ไม่เปิดซ้อน
 
-function hostLogin() {
-  app.innerHTML = `<section class="screen center">
-    <form class="card stack" id="lf">
-      <h1 class="h1">สำหรับผู้สอน</h1>
-      <p>ใส่รหัสผ่านเพื่อเข้าห้องควบคุมกิจกรรม</p>
-      <label class="lbl" for="pw">รหัสผ่าน</label>
-      <input id="pw" class="inp" type="password" autocomplete="current-password" required>
-      <p class="err" id="le" role="alert"></p>
-      <button class="btn primary">เข้าสู่ระบบ</button>
-    </form>
-    <a class="link" href="#/">กลับไปหน้าผู้เล่น</a>
-  </section>`;
-  $('#lf').onsubmit = async e => {
-    e.preventDefault();
-    const btn = $('.btn', e.target), pw = $('#pw').value;
-    btn.disabled = true; $('#le').textContent = 'กำลังตรวจสอบ…';
-    const r = await sync.adminCheck(pw);
-    btn.disabled = false;
-    if (r.ok && r.data === true) { state.adminPass = pw; save(); return host(); }
-    $('#le').textContent = r.ok ? 'รหัสผ่านไม่ถูกต้อง' : r.status ? 'ตรวจรหัสผ่านไม่สำเร็จ (ฐานข้อมูลอาจยังไม่ได้ติดตั้ง supabase/admin.sql)' : 'เชื่อมต่อไม่ได้ ตรวจสอบอินเทอร์เน็ตแล้วลองใหม่';
-  };
-}
-const logout = () => { state.adminPass = null; state.hostCode = null; save(); host(); };
+const signedOut = msg => { state.token = null; state.account = null; signedIn.checked = false; save(); authScreen(msg); };
+// ตรวจคำตอบจากงานของผู้สอน: เซสชันหมดอายุหรือไม่มีสิทธิ์ → กลับหน้าเข้าสู่ระบบ
+const authFail = r => r.status === 403 || r.status === 401;
 
-// หน้า Live สำหรับฉายขึ้นจอ (ต้องล็อกอินและเลือกห้องแล้ว)
-function liveScreen() {
-  if (!sync.enabled || !state.adminPass || !state.hostCode) return go('#/host');
-  leave = mountLive(app, state.hostCode, () => { state.hostCode = null; save(); go('#/host'); });
-}
-
-function host() {
+function authScreen(note = '', tab = 'in') {
   leave?.(); leave = null;
+  document.body.classList.add('wide');
+  app.innerHTML = `<section class="screen auth">
+    <div class="auth-side">
+      <div class="logo"><span>GAME</span><b>SERIE<i>1</i></b></div>
+      <p>พื้นที่สำหรับผู้สอน เปิดห้องกิจกรรม ปล่อยเกม ตั้งโพล และบอร์ดโพสต์อิท ได้สูงสุด ${MAX_ROOMS} ห้องพร้อมกันต่อบัญชี</p>
+      <a class="link" href="#/">ผู้เข้าร่วม? ไปหน้าเข้าเล่น</a>
+    </div>
+    <div class="card stack auth-card">
+      <div class="seg" role="tablist"><button role="tab" data-t="in">เข้าสู่ระบบ</button><button role="tab" data-t="up">สมัครใหม่</button></div>
+      ${note ? `<p class="note-line" role="status">${esc(note)}</p>` : ''}
+      <form class="stack" id="af" novalidate></form>
+    </div>
+  </section>`;
+  const f = $('#af');
+  const show = t => {
+    $$('.auth [data-t]').forEach(b => b.setAttribute('aria-selected', b.dataset.t === t));
+    f.innerHTML = t === 'in' ? `
+      <label class="lbl" for="em">อีเมล</label><input id="em" class="inp" type="email" autocomplete="email" inputmode="email" required>
+      <label class="lbl" for="pw">รหัสผ่าน</label><input id="pw" class="inp" type="password" autocomplete="current-password" required>
+      <p class="err" id="ae" role="alert"></p>
+      <button class="btn primary">เข้าสู่ระบบ</button>
+      <small>ลืมรหัสผ่าน? ติดต่อผู้ดูแลระบบให้ตั้งรหัสชั่วคราวให้</small>` : `
+      <label class="lbl" for="nm">ชื่อที่แสดง</label><input id="nm" class="inp" maxlength="40" autocomplete="name" placeholder="เช่น ครูต้น" required>
+      <label class="lbl" for="em">อีเมล</label><input id="em" class="inp" type="email" autocomplete="email" inputmode="email" required>
+      <label class="lbl" for="pw">รหัสผ่าน <small>อย่างน้อย 8 ตัวอักษร</small></label><input id="pw" class="inp" type="password" minlength="8" autocomplete="new-password" required>
+      <label class="lbl" for="iv">รหัสองค์กร <small>ขอจากผู้ดูแลระบบ</small></label><input id="iv" class="inp" type="password" autocomplete="off" required>
+      <p class="err" id="ae" role="alert"></p>
+      <button class="btn primary">สร้างบัญชี</button>`;
+    f.dataset.t = t;
+    $('#em', f).focus();
+  };
+  $$('.auth [data-t]').forEach(b => b.onclick = () => show(b.dataset.t));
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const t = f.dataset.t, er = $('#ae'), btn = $('.btn', f), v = id => $(id, f)?.value.trim() || '';
+    if (!v('#em') || !$('#pw', f).value || (t === 'up' && (!v('#nm') || !v('#iv')))) return er.textContent = 'กรอกให้ครบทุกช่อง';
+    btn.disabled = true; er.textContent = t === 'in' ? 'กำลังเข้าสู่ระบบ…' : 'กำลังสร้างบัญชี…';
+    const r = t === 'in' ? await sync.login(v('#em'), $('#pw', f).value) : await sync.signup(v('#em'), $('#pw', f).value, v('#nm'), $('#iv', f).value);
+    btn.disabled = false;
+    if (r.token) { state.token = r.token; state.account = r.account; save(); toast(t === 'in' ? `ยินดีต้อนรับ ${r.account.name}` : 'สร้างบัญชีแล้ว'); return host(); }
+    er.textContent = {
+      login: 'อีเมลหรือรหัสผ่านไม่ถูกต้อง', invite: 'รหัสองค์กรไม่ถูกต้อง', email: 'รูปแบบอีเมลไม่ถูกต้อง',
+      weak: 'รหัสผ่านต้องมีอย่างน้อย 8 ตัวอักษร', name: 'ใส่ชื่อที่แสดง', taken: 'อีเมลนี้มีบัญชีแล้ว ลองเข้าสู่ระบบแทน'
+    }[r.error] || 'เชื่อมต่อไม่ได้ ตรวจสอบอินเทอร์เน็ตแล้วลองใหม่';
+  };
+  show(tab);
+}
+
+// ตรวจสิทธิ์ก่อนเข้าหน้าผู้สอนทุกหน้า → คืน true ถ้าพร้อม
+async function signedIn() {
   if (!sync.enabled) {
     app.innerHTML = `<section class="screen center"><div class="card stack"><h1 class="h1">ยังไม่ได้เชื่อมฐานข้อมูล</h1>
-      <p>ห้องควบคุมของผู้สอนต้องใช้ฐานข้อมูลกลาง ดูขั้นตอนใน docs/SETUP.md</p><a class="btn primary" href="#/">กลับ</a></div></section>`;
-    return;
+      <p>หน้าผู้สอนต้องใช้ฐานข้อมูลกลาง ดูขั้นตอนใน docs/SETUP.md</p><a class="btn primary" href="#/">กลับ</a></div></section>`;
+    return false;
   }
-  if (!state.adminPass) return hostLogin();
-  state.hostCode ? hostRoom() : hostRooms();
+  if (!state.token) { authScreen(); return false; }
+  if (!signedIn.checked) {   // ตรวจเซสชันกับเซิร์ฟเวอร์ครั้งเดียวต่อการเปิดหน้า
+    const me = await sync.me();
+    if (me.ok && !me.data) { signedOut('เซสชันหมดอายุ กรุณาเข้าสู่ระบบอีกครั้ง'); return false; }
+    if (me.ok) { state.account = me.data; save(); signedIn.checked = true; }
+  }
+  return true;
 }
 
-// ---------- เลือกห้อง / สร้างห้อง ----------
-function hostRooms() {
-  app.innerHTML = `<section class="screen host-rooms">
-    <h1 class="h1">ห้องกิจกรรม <small id="rn"></small></h1>
-    <div id="rl" class="stack"><p class="hint">กำลังโหลด…</p></div>
-    <form class="card stack" id="hf">
-      <h2>สร้างห้องใหม่</h2>
+async function liveScreen(code) {
+  if (!(await signedIn())) return;
+  if (!code) return go('#/host');
+  document.title = `Live ${code}`;
+  leave = mountLive(app, code, () => go('#/host'));
+}
+
+async function host(code) {
+  leave?.(); leave = null;
+  if (!(await signedIn())) return;
+  if (code === 'team') return teamScreen();
+  document.title = code ? `ห้อง ${code}` : 'ห้องของฉัน';
+  code ? hostRoom(code) : dashboard();
+}
+
+// ---------- แผงห้องของฉัน: ภาพรวมทุกห้องที่เปิดอยู่ อัปเดตสด ----------
+function roomStatus(r) {
+  const st = r.state || {}, R = st.round, g = R && game(R.game);
+  if (g && R.phase === 'live') return ['live', `กำลังเล่นรอบที่ ${R.n}: ${g.name}`];
+  if (g && R.phase === 'ready') return ['ready', `เตรียมรอบที่ ${R.n}: ${g.name}`];
+  if (g) return ['done', `ประกาศผลรอบที่ ${R.n}`];
+  if (st.wall) { const c = wallClock(st.wall); return [c.accepting ? 'live' : 'done', `บอร์ดโพสต์อิท ${c.label}`]; }
+  if (r.polls) return ['live', `โพลเปิดอยู่ ${r.polls} ข้อ`];
+  return ['idle', 'รอเริ่มกิจกรรม'];
+}
+
+function dashboard() {
+  const A = state.account || {};
+  app.innerHTML = `<section class="screen dash">
+    <header class="dash-head">
+      <div><h1 class="h1">ห้องของฉัน</h1><p id="dn"></p></div>
+      <div class="row-btns">${A.role === 'owner' ? '<a class="btn ghost sm" href="#/host/team">ทีมผู้สอน</a>' : ''}<button class="btn ghost sm" id="acc">บัญชีของฉัน</button></div>
+    </header>
+    <ol class="desk" id="sl" aria-live="polite"><li class="hint">กำลังโหลด…</li></ol>
+    <div id="others"></div>
+  </section>
+  <dialog id="dlg" class="dlg"></dialog>`;
+  const dlg = $('#dlg');
+  let rooms = [], stop = false;
+
+  const slotHTML = r => {
+    const [kind, text] = roomStatus(r);
+    return `<li class="desk-row" data-kind="${kind}">
+      <span class="stamp">${r.code}</span>
+      <div class="desk-main"><b>${esc(r.name)}</b><span class="status"><i aria-hidden="true"></i>${esc(text)}</span>
+        <small>${r.teams ? `${r.teams} ทีม` : 'แข่งเดี่ยว'}${r.mine ? '' : `, ห้องของ${esc(r.owner_name || 'ผู้สอนที่ลบบัญชีแล้ว')}`}</small></div>
+      <div class="desk-n"><b>${r.players}</b><small>คนในห้อง</small></div>
+      <div class="desk-act">
+        <a class="btn primary sm" href="#/host/${r.code}" target="${ctlTab(r.code)}">คุมห้อง</a>
+        <a class="btn ghost sm" href="#/live/${r.code}" target="${liveTab(r.code)}">จอ Live</a>
+      </div></li>`;
+  };
+  const paint = () => {
+    const mine = rooms.filter(r => r.mine), others = rooms.filter(r => !r.mine), free = MAX_ROOMS - mine.length;
+    $('#dn').textContent = `${A.name || ''} เปิดอยู่ ${mine.length} จาก ${MAX_ROOMS} ห้อง แต่ละห้องเปิดในแท็บของตัวเอง`;
+    $('#sl').innerHTML = mine.map(slotHTML).join('') + Array.from({ length: Math.max(0, free) }, (_, i) =>
+      `<li class="desk-row empty"><button class="btn ghost" data-new ${i ? 'tabindex="-1"' : ''}>เปิดห้องใหม่</button><small>ว่าง</small></li>`).join('');
+    $('#others').innerHTML = others.length ? `<h2 class="h">ห้องของผู้สอนคนอื่น</h2><ol class="desk">${others.map(slotHTML).join('')}</ol>` : '';
+  };
+  const load = async () => {
+    if (document.hidden) return;
+    const r = await sync.myRooms();
+    if (stop) return;
+    if (authFail(r)) return signedOut('เซสชันหมดอายุ กรุณาเข้าสู่ระบบอีกครั้ง');
+    if (!r.ok) { if (!rooms.length) $('#sl').innerHTML = '<li class="hint">โหลดรายการห้องไม่ได้ กำลังลองใหม่…</li>'; return; }
+    rooms = r.data; paint();
+  };
+
+  // สร้างห้อง (กล่องโต้ตอบ)
+  const openCreate = () => {
+    dlg.innerHTML = `<form class="stack" id="hf" method="dialog">
+      <h2>เปิดห้องใหม่</h2>
       <label class="lbl" for="en">ชื่อกิจกรรม</label>
-      <input id="en" class="inp" maxlength="40" placeholder="เช่น Team Building 2026" required>
+      <input id="en" class="inp" maxlength="40" placeholder="เช่น ปฐมนิเทศพนักงานใหม่ รุ่น 3" required>
       <label class="lbl" for="sz">จำนวนผู้เข้าร่วมโดยประมาณ: <b id="szv">30</b> คน</label>
       <input id="sz" type="range" min="2" max="150" value="30">
       <span class="lbl" id="ml">รูปแบบการแข่ง</span>
@@ -467,56 +565,105 @@ function hostRooms() {
         <small id="per"></small>
       </div>
       <p class="err" id="he" role="alert"></p>
-      <button class="btn primary">สร้างห้อง</button>
-    </form>
-    <button class="btn danger" id="lo">ออกจากระบบผู้สอน</button>
-  </section>`;
-  $('#lo').onclick = logout;
-  // แต่ละห้องแยกผู้เล่น คะแนน รอบ โพล และบอร์ดของตัวเอง — เปิดพร้อมกันได้สูงสุด MAX_ROOMS ห้อง
-  Promise.all([sync.listRooms(), sync.roomCounts()]).then(([r, counts]) => {
-    const box = $('#rl'); if (!box) return;
-    if (!r.ok) { box.innerHTML = '<p class="hint">โหลดรายการห้องไม่ได้</p>'; return; }
-    const full = r.data.length >= MAX_ROOMS;
-    $('#rn').textContent = `เปิดอยู่ ${r.data.length}/${MAX_ROOMS}`;
-    box.innerHTML = !r.data.length ? '<p class="hint">ยังไม่มีห้อง สร้างห้องแรกด้านล่าง</p>'
-      : r.data.map(x => `<button class="room-row" data-code="${x.code}"><span><b>${esc(x.name)}</b><small>${counts[x.code] || 0} คน · ${x.teams ? `${x.teams} ทีม` : 'เดี่ยว'} · สร้างเมื่อ ${new Date(x.created_at).toLocaleDateString('th-TH', { day: 'numeric', month: 'short' })}</small></span><i>${x.code}</i></button>`).join('');
-    $$('.room-row', box).forEach(b => b.onclick = () => { state.hostCode = b.dataset.code; save(); host(); });
-    if (full) { $('#hf').hidden = true; box.insertAdjacentHTML('beforeend', `<p class="hint">เปิดครบ ${MAX_ROOMS} ห้องแล้ว ถ้าจะสร้างห้องใหม่ ให้เข้าไปปิดห้องที่ไม่ใช้ก่อน</p>`); }
+      <div class="row-btns"><button type="button" class="btn ghost" value="cancel" id="cx">ยกเลิก</button><button class="btn primary" id="go">เปิดห้อง</button></div>
+    </form>`;
+    let mode = 'team', teams = 6, touched = false;
+    const upd = () => {
+      const n = +$('#sz', dlg).value;
+      if (!touched) teams = clamp(Math.round(n / 5), 2, 12);
+      $('#szv', dlg).textContent = n; $('#tn', dlg).textContent = teams;
+      $('#per', dlg).textContent = `ประมาณ ${Math.max(1, Math.round(n / teams))} คนต่อทีม`;
+      $('#tc', dlg).hidden = mode !== 'team';
+    };
+    $('#sz', dlg).oninput = upd;
+    $$('[data-d]', dlg).forEach(b => b.onclick = () => { touched = true; teams = clamp(teams + +b.dataset.d, 2, 12); upd(); });
+    $$('[data-m]', dlg).forEach(b => b.onclick = () => { mode = b.dataset.m; $$('[data-m]', dlg).forEach(x => x.setAttribute('aria-checked', x === b)); upd(); });
+    $('#cx', dlg).onclick = () => dlg.close();
+    $('#hf', dlg).onsubmit = async e => {
+      e.preventDefault();
+      const t = mode === 'team' ? teams : 0, code = makeRoomCode(t), btn = $('#go', dlg);
+      btn.disabled = true;
+      const r = await sync.saveRoom({ code, name: $('#en', dlg).value.trim(), teams: t, state: { msg: '', board: false, round: null, seq: 0, bonus: Array(t).fill(0) } });
+      btn.disabled = false;
+      if (authFail(r)) return signedOut('เซสชันหมดอายุ กรุณาเข้าสู่ระบบอีกครั้ง');
+      if (!r.ok) return $('#he', dlg).textContent = r.error === 'room_limit' ? `เปิดได้สูงสุด ${MAX_ROOMS} ห้องต่อบัญชี ปิดห้องที่ไม่ใช้ก่อน` : 'เปิดห้องไม่สำเร็จ ลองใหม่อีกครั้ง';
+      dlg.close(); toast(`เปิดห้อง ${code} แล้ว`); load();
+      window.open(`#/host/${code}`, ctlTab(code));
+    };
+    upd(); dlg.showModal(); $('#en', dlg).focus();
+  };
+
+  // บัญชีของฉัน: เปลี่ยนรหัสผ่าน / ออกจากระบบ
+  const openAccount = () => {
+    dlg.innerHTML = `<form class="stack" id="pf" method="dialog">
+      <h2>บัญชีของฉัน</h2><p>${esc(A.name || '')}<br><small>${esc(A.email || '')}</small></p>
+      <label class="lbl" for="op">รหัสผ่านปัจจุบัน</label><input id="op" class="inp" type="password" autocomplete="current-password" required>
+      <label class="lbl" for="np">รหัสผ่านใหม่ <small>อย่างน้อย 8 ตัวอักษร</small></label><input id="np" class="inp" type="password" minlength="8" autocomplete="new-password" required>
+      <p class="err" id="pe" role="alert"></p>
+      <div class="row-btns"><button type="button" class="btn ghost" id="cx">ปิด</button><button class="btn primary">เปลี่ยนรหัสผ่าน</button></div>
+      <button type="button" class="btn danger" id="lo">ออกจากระบบ</button>
+    </form>`;
+    $('#cx', dlg).onclick = () => dlg.close();
+    $('#lo', dlg).onclick = async () => { await sync.logout(); dlg.close(); signedOut('ออกจากระบบแล้ว'); };
+    $('#pf', dlg).onsubmit = async e => {
+      e.preventDefault();
+      const r = await sync.changePassword($('#op', dlg).value, $('#np', dlg).value);
+      if (r.data === 'ok') { dlg.close(); return toast('เปลี่ยนรหัสผ่านแล้ว'); }
+      $('#pe', dlg).textContent = r.data === 'weak' ? 'รหัสผ่านใหม่ต้องมีอย่างน้อย 8 ตัวอักษร' : r.data === 'wrong' ? 'รหัสผ่านปัจจุบันไม่ถูกต้อง' : 'เปลี่ยนรหัสผ่านไม่สำเร็จ';
+    };
+    dlg.showModal();
+  };
+
+  $('.dash').addEventListener('click', e => { if (e.target.closest('[data-new]')) openCreate(); });
+  $('#acc').onclick = openAccount;
+  dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });   // แตะนอกกล่องเพื่อปิด
+  load();
+  const iv = setInterval(load, 4000);
+  leave = () => { stop = true; clearInterval(iv); if (dlg.open) dlg.close(); };
+}
+
+// ---------- ทีมผู้สอน (ผู้ดูแลระบบ) ----------
+async function teamScreen() {
+  if (state.account?.role !== 'owner') return go('#/host');
+  app.innerHTML = `<section class="screen dash"><a class="back" href="#/host">← ห้องของฉัน</a><h1 class="h1">ทีมผู้สอน</h1>
+    <p>ผู้สอนสมัครเองได้ที่หน้านี้ด้วยรหัสองค์กร ถ้ามีคนลืมรหัสผ่าน กด "ตั้งรหัสชั่วคราว" แล้วส่งรหัสให้เขาทางช่องทางส่วนตัว</p>
+    <ul class="ranks" id="tl"><li class="hint">กำลังโหลด…</li></ul></section>`;
+  const r = await sync.accountsList();
+  if (authFail(r)) return signedOut('เซสชันหมดอายุ กรุณาเข้าสู่ระบบอีกครั้ง');
+  $('#tl').innerHTML = (r.data || []).map(a => `<li class="rank"><span class="who"><span class="grow">${esc(a.name)}${a.role === 'owner' ? ' (ผู้ดูแลระบบ)' : ''}<small>${esc(a.email)}, เปิดอยู่ ${a.rooms} ห้อง</small></span></span>
+    ${a.email === state.account.email ? '' : `<button class="btn ghost sm" data-reset="${esc(a.email)}">ตั้งรหัสชั่วคราว</button>`}</li>`).join('');
+  $$('[data-reset]').forEach(b => b.onclick = async () => {
+    if (!confirm(`ตั้งรหัสผ่านชั่วคราวให้ ${b.dataset.reset}? รหัสเดิมจะใช้ไม่ได้ทันที`)) return;
+    const x = await sync.resetPassword(b.dataset.reset);
+    if (!x.ok) return toast('ตั้งรหัสไม่สำเร็จ');
+    prompt(`รหัสผ่านชั่วคราวของ ${b.dataset.reset} (คัดลอกแล้วส่งให้เจ้าของบัญชี)`, x.data);
   });
-  let mode = 'team', teams = 6, touched = false;
-  const upd = () => {
-    const n = +$('#sz').value;
-    if (!touched) teams = clamp(Math.round(n / 5), 2, 12);
-    $('#szv').textContent = n; $('#tn').textContent = teams;
-    $('#per').textContent = `ประมาณ ${Math.max(1, Math.round(n / teams))} คนต่อทีม`;
-    $('#tc').hidden = mode !== 'team';
-  };
-  $('#sz').oninput = upd;
-  $$('[data-d]').forEach(b => b.onclick = () => { touched = true; teams = clamp(teams + +b.dataset.d, 2, 12); upd(); });
-  $$('[data-m]').forEach(b => b.onclick = () => { mode = b.dataset.m; $$('[data-m]').forEach(x => x.setAttribute('aria-checked', x === b)); upd(); });
-  $('#hf').onsubmit = async e => {
-    e.preventDefault();
-    const t = mode === 'team' ? teams : 0, code = makeRoomCode(t);
-    const r = await sync.saveRoom({ code, name: $('#en').value.trim(), teams: t, state: { msg: '', board: false, round: null, seq: 0, bonus: Array(t).fill(0) } });
-    if (!r.ok) return $('#he').textContent = r.error === 'room_limit' ? `เปิดห้องพร้อมกันได้สูงสุด ${MAX_ROOMS} ห้อง ปิดห้องที่ไม่ใช้ก่อน` : r.status === 403 || r.status === 401 ? 'รหัสผ่านผู้สอนไม่ถูกต้องแล้ว กรุณาออกจากระบบและเข้าใหม่' : 'สร้างห้องไม่สำเร็จ ลองใหม่อีกครั้ง';
-    state.hostCode = code; hostView = 'ctl'; save(); host();
-  };
-  upd();
 }
 
 // ---------- ห้องควบคุม ----------
-async function hostRoom() {
-  const code = state.hostCode;
+async function hostRoom(code) {
   app.innerHTML = `<section class="screen center"><p class="hint">กำลังเปิดห้อง…</p></section>`;
-  const got = await sync.getRoom(code);
-  if (state.hostCode !== code || !location.hash.startsWith('#/host')) return;
-  if (!got.ok) { app.innerHTML = `<section class="screen center"><div class="card stack"><p>เชื่อมต่อไม่ได้</p><button class="btn primary" id="rt">ลองใหม่</button></div></section>`; $('#rt').onclick = host; return; }
-  if (!got.data) { state.hostCode = null; save(); return host(); }
+  const [got, mine] = await Promise.all([sync.getRoom(code), sync.myRooms()]);
+  if (location.hash !== `#/host/${code}`) return;
+  if (authFail(mine)) return signedOut('เซสชันหมดอายุ กรุณาเข้าสู่ระบบอีกครั้ง');
+  // คุมได้เฉพาะห้องของตัวเอง (ฐานข้อมูลก็ปฏิเสธคำสั่งจากคนอื่นอยู่แล้ว หน้านี้แค่บอกให้ชัด)
+  if (got.data && mine.ok && !mine.data.some(r => r.code === code)) {
+    app.innerHTML = `<section class="screen center"><div class="card stack"><h1 class="h1">ห้อง ${esc(code)} ไม่ใช่ห้องของคุณ</h1>
+      <p>ห้องนี้เปิดโดยผู้สอนคนอื่น จึงคุมจากบัญชีนี้ไม่ได้ ถ้าต้องการช่วยคุม ให้เจ้าของห้องล็อกอินบนเครื่องนี้แทน</p>
+      <a class="btn primary" href="#/host">กลับไปห้องของฉัน</a></div></section>`;
+    return;
+  }
+  if (!got.ok) { app.innerHTML = `<section class="screen center"><div class="card stack"><p>เชื่อมต่อไม่ได้</p><button class="btn primary" id="rt">ลองใหม่</button></div></section>`; $('#rt').onclick = () => hostRoom(code); return; }
+  if (!got.data) { toast('ห้องนี้ปิดไปแล้ว'); return go('#/host'); }
   const H = got.data;
   const defaults = { msg: '', board: false, round: null, seq: 0, wall: null, walls: [], wseq: 0, bonus: Array(H.teams).fill(0) };
   H.state = { ...defaults, ...H.state };
   let players = [], scoreTab = H.teams ? 'team' : 'solo', stop = false, stopPolls = null;
-  const commit = async () => { const r = await sync.saveRoom(H); if (!r.ok) toast('บันทึกไม่สำเร็จ ตรวจสอบการเชื่อมต่อ'); return r.ok; };
+  const commit = async () => {
+    const r = await sync.saveRoom(H);
+    if (authFail(r)) { toast('คุณไม่มีสิทธิ์คุมห้องนี้ หรือเซสชันหมดอายุ'); return false; }
+    if (!r.ok) toast('บันทึกไม่สำเร็จ ตรวจสอบการเชื่อมต่อ'); return r.ok;
+  };
 
   const url = `${location.origin}${location.pathname}?room=${code}`;
   let qr = '';
@@ -529,7 +676,8 @@ async function hostRoom() {
       <div class="qr">${qr}</div>
       <div class="code">${code}</div>
       <p class="pcount"><b id="pc">0</b> คนในห้อง</p>
-      <div class="row-btns"><button class="btn ghost sm" id="cp">คัดลอกลิงก์</button><button class="btn ghost sm" id="bk">ห้องอื่น</button></div>
+      <div class="row-btns"><button class="btn ghost sm" id="cp">คัดลอกลิงก์ผู้เล่น</button><a class="btn ghost sm" href="#/live/${code}" target="${liveTab(code)}">จอ Live</a></div>
+      <a class="btn ghost sm" href="#/host" target="gs-dash">ห้องทั้งหมดของฉัน</a>
       <button class="btn danger" id="cl">ปิดห้องนี้ถาวร</button>
     </div>
     <div class="host-board">
@@ -538,11 +686,10 @@ async function hostRoom() {
     </div>
   </section>`;
   $('#cp').onclick = async () => { try { await navigator.clipboard.writeText(url); toast('คัดลอกลิงก์แล้ว'); } catch { prompt('คัดลอกลิงก์นี้', url); } };
-  $('#bk').onclick = () => { state.hostCode = null; save(); host(); };
   $('#cl').onclick = async () => {
     if (!confirm(`ปิดห้อง "${H.name}" ถาวร? ผู้เล่นทุกคนจะถูกนำออกจากห้อง`)) return;
     H.archived = true;
-    if (await commit()) { state.hostCode = null; save(); host(); } else H.archived = false;
+    if (await commit()) go('#/host'); else H.archived = false;
   };
   const hv = $('#hv');
 
@@ -556,7 +703,7 @@ async function hostRoom() {
             <div class="row-btns"><button class="btn primary go" data-o="rel">ปล่อยเกม!</button><button class="btn ghost" data-o="clr">ยกเลิก</button></div>`
         : R.phase === 'live' ? `<h2>${head} <small id="prog">กำลังเล่น…</small></h2><button class="btn primary" data-o="fin">จบรอบและประกาศผล</button>`
         : `<h2>${head} <small>ประกาศผลบนจอผู้เล่นแล้ว</small></h2><button class="btn primary" data-o="clr">กลับหน้ารอ</button><h2>หรือปล่อยเกมถัดไป</h2>${grid}`;
-      hv.innerHTML = `<div class="card stack">${body}<a class="btn ghost" href="#/live">เปิดหน้า Live สำหรับฉายขึ้นจอ</a></div>
+      hv.innerHTML = `<div class="card stack">${body}<a class="btn ghost" href="#/live/${code}" target="${liveTab(code)}">เปิดหน้า Live สำหรับฉายขึ้นจอ</a></div>
         <div class="card stack">
           <h2>ข้อความถึงผู้เล่น</h2>
           <form class="p-text" id="mf"><input class="inp" id="mi" maxlength="120" placeholder="เช่น พักเบรก 10 นาที กลับมาเจอกัน 14:30" value="${esc(H.state.msg)}" aria-label="ข้อความ"><button class="btn primary sm">ส่ง</button></form>

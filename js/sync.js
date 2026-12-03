@@ -42,14 +42,7 @@ export async function getRoom(code) {
   const r = await rest(`gs_rooms?code=eq.${q(code)}&archived=is.false&select=code,name,teams,state`);
   return { ok: r.ok, data: r.ok ? r.data[0] || null : null };
 }
-export const listRooms = () => rest('gs_rooms?archived=is.false&select=code,name,teams,created_at&order=created_at.desc&limit=50');
 export const listPlayers = code => rest(`gs_players?room=eq.${q(code)}&active=is.true&select=pid,name,avatar,color,style,team&order=joined_at.asc&limit=2000`);
-// จำนวนผู้เล่นของแต่ละห้อง → { CODE: n }
-export async function roomCounts() {
-  const r = await rest('gs_players?active=is.true&select=room&limit=5000'), out = {};
-  if (r.ok) for (const x of r.data) out[x.room] = (out[x.room] || 0) + 1;
-  return out;
-}
 
 // ---------- บอร์ดโพสต์อิท ----------
 export const listNotes = (code, wall) => rest(`gs_notes?room=eq.${q(code)}&wall=eq.${q(wall)}&hidden=is.false&select=id,pid,name,avatar,color,body,created_at&order=created_at.asc&limit=2000`);
@@ -58,7 +51,7 @@ export async function addNote(code, note) {
   const r = await rpc('gs_note_add', { room_code: code, note: { ...note, pid: state.pid } });
   return r.ok ? r.data : 'error';
 }
-export const hideNote = (id, hidden) => rpc('gs_note_hide', { p: state.adminPass, note_id: id, is_hidden: hidden });
+export const hideNote = (id, hidden) => rpc('gs_note_hide', { p: state.token, note_id: id, is_hidden: hidden });
 
 // คืน 'ok' | 'taken' | 'noroom' | 'error'
 export async function join(code, player) {
@@ -66,10 +59,22 @@ export async function join(code, player) {
   return r.ok ? r.data : 'error';
 }
 
-// ---------- งานของผู้สอน (แนบรหัสผ่าน ฐานข้อมูลเป็นผู้ตรวจ) ----------
-export const adminCheck = p => rpc('gs_admin_check', { p });
-export const saveRoom = room => rpc('gs_room_save', { p: state.adminPass, room });
-export const setPlayerActive = (code, pid, active) => rpc('gs_player_active', { p: state.adminPass, room_code: code, player_id: pid, is_active: active });
+// ---------- บัญชีผู้สอน (อีเมล + รหัสผ่าน ฐานข้อมูลเป็นผู้ตรวจ) ----------
+// คืน { token, account } หรือ { error }
+const authCall = async (fn, body) => { const r = await rpc(fn, body); return r.ok ? r.data : { error: r.status ? 'server' : 'network' }; };
+export const signup = (email, password, name, invite) => authCall('gs_signup', { in_email: email, in_password: password, in_name: name, invite });
+export const login = (email, password) => authCall('gs_login', { in_email: email, in_password: password });
+export const me = () => rpc('gs_me', { p: state.token });
+export const logout = () => rpc('gs_logout', { p: state.token });
+export const changePassword = (oldPw, newPw) => rpc('gs_change_password', { p: state.token, old_password: oldPw, new_password: newPw });
+export const accountsList = () => rpc('gs_accounts_list', { p: state.token });
+export const resetPassword = email => rpc('gs_reset_password', { p: state.token, target_email: email });
+// ห้องที่เปิดอยู่ของฉัน พร้อมจำนวนผู้เล่นและสถานะกิจกรรม
+export const myRooms = () => rpc('gs_my_rooms', { p: state.token });
+
+// ---------- งานของผู้สอน (แนบโทเคน ฐานข้อมูลตรวจว่าเป็นเจ้าของห้อง) ----------
+export const saveRoom = room => rpc('gs_room_save', { p: state.token, room });
+export const setPlayerActive = (code, pid, active) => rpc('gs_player_active', { p: state.token, room_code: code, player_id: pid, is_active: active });
 // รอบการแข่ง: เตรียม (ผู้เล่นเห็นคำอธิบาย) → ปล่อย (เริ่มพร้อมกันใน 6 วินาที) → จบ (ประกาศผล) → ล้าง
 export const roundOps = H => ({
   prepare: id => { const n = (H.state.seq || 0) + 1; H.state.seq = n; H.state.round = { n, game: id, phase: 'ready' }; return saveRoom(H); },
@@ -77,9 +82,9 @@ export const roundOps = H => ({
   finish: () => { H.state.round = { ...H.state.round, phase: 'done' }; return saveRoom(H); },
   clear: () => { H.state.round = null; return saveRoom(H); }
 });
-export const savePoll = poll => rpc('gs_poll_save', { p: state.adminPass, poll });
-export const setPollOpen = (id, open) => rpc('gs_poll_set_open', { p: state.adminPass, poll_id: id, is_open: open });
-export const deletePoll = id => rpc('gs_poll_delete', { p: state.adminPass, poll_id: id });
+export const savePoll = poll => rpc('gs_poll_save', { p: state.token, poll });
+export const setPollOpen = (id, open) => rpc('gs_poll_set_open', { p: state.token, poll_id: id, is_open: open });
+export const deletePoll = id => rpc('gs_poll_delete', { p: state.token, poll_id: id });
 
 // ---------- คะแนน ----------
 // ส่งคะแนนดีที่สุดของทุกเกมในห้องปัจจุบัน (ส่งซ้ำได้: upsert ตาม room+pid+game)
